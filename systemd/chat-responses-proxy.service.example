@@ -1,0 +1,20 @@
+[Unit]
+Description=Chat Responses Proxy
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/chat-responses-proxy
+Environment=CODEX_API_KEY=sk-your-key-here
+Environment=UPSTREAM_BASE_URL=https://gpt4.mirbuds.com/codex
+Environment=DEFAULT_MODEL=gpt-5.4
+Environment=SUPPORTED_MODELS=gpt-5.4
+Environment=HOST=127.0.0.1
+Environment=PORT=8787
+ExecStart=/usr/bin/node /opt/chat-responses-proxy/server.mjs
+Restart=always
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target

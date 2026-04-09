@@ -1,0 +1,22 @@
+{
+  "name": "chat-responses-proxy",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenAI Chat Completions to Responses API bridge for Codex-style upstreams",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "DEBUG_PROXY=1 node server.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "openai",
+    "responses-api",
+    "chat-completions",
+    "proxy",
+    "codex"
+  ],
+  "license": "MIT"
+}

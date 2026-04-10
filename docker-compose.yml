@@ -1,0 +1,14 @@
+services:
+  mirbuds-codex-responses-proxy:
+    build: .
+    container_name: mirbuds-codex-responses-proxy
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      CODEX_API_KEY: ${CODEX_API_KEY}
+      UPSTREAM_BASE_URL: ${UPSTREAM_BASE_URL:-https://gpt4.mirbuds.com/codex}
+      DEFAULT_MODEL: ${DEFAULT_MODEL:-gpt-5.4}
+      SUPPORTED_MODELS: ${SUPPORTED_MODELS:-gpt-5.4}
+      HOST: 0.0.0.0
+      PORT: 8787

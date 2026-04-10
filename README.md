@@ -40,31 +40,9 @@ flowchart LR
     B -->|POST /responses| C[Mirbuds Codex Upstream]
 ```
 
-## Request Flow
-
-```mermaid
-sequenceDiagram
-    participant Client as Client App
-    participant Proxy as Local Proxy
-    participant Upstream as Mirbuds Codex
-
-    Client->>Proxy: POST /v1/chat/completions
-    Proxy->>Proxy: Convert messages and tools into Responses API format
-    Proxy->>Upstream: POST /responses
-    Upstream-->>Proxy: Responses API output
-    Proxy->>Proxy: Convert output into chat.completion format
-    Proxy-->>Client: chat.completion or streamed chunks
-```
-
-## Visual Overview
-
-### Architecture Diagram
+## Architecture Diagram
 
 ![Architecture Diagram](docs/images/architecture.png)
-
-### Request / Response Example
-
-![Request Response Example](docs/images/request-response.png)
 
 ## Requirements
 

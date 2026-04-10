@@ -40,10 +40,6 @@ flowchart LR
     B -->|POST /responses| C[Mirbuds Codex Upstream]
 ```
 
-## Architecture Diagram
-
-![Architecture Diagram](docs/images/architecture.png)
-
 ## Requirements
 
 - Node.js 20 or newer

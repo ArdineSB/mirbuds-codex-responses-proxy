@@ -1,78 +1,57 @@
 # Mirbuds Codex Responses Proxy
 
-![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)
-![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
-![API Bridge](https://img.shields.io/badge/bridge-chat--completions%20to%20responses-orange)
-![Status](https://img.shields.io/badge/status-working-success)
+Lightweight bridge for apps that speak OpenAI-style Chat Completions but need to talk to a Codex-style upstream that only exposes the Responses API.
 
-A lightweight compatibility bridge that translates OpenAI-style Chat Completions requests into the Responses API format required by Codex-style upstream providers.
+This repo is useful for clients like OpenClaw, Continue, Kilo, or OpenCode when they expect:
 
-This project is intended for clients such as Kilo, Continue, OpenCode, and OpenClaw when they expect `POST /v1/chat/completions`, while the upstream provider only supports `POST /responses`.
+`POST /v1/chat/completions`
 
-## Why This Exists
+but the upstream only supports:
 
-Many AI coding clients still assume an OpenAI-compatible Chat Completions surface:
+`POST /responses`
 
-- `POST /v1/chat/completions`
+## What It Does
 
-Some Codex-style providers, including the Mirbuds upstream used for this project, expose a Responses API surface instead:
-
-- `POST /responses`
-
-This proxy acts as a translation layer between the two interfaces.
-
-## Features
-
-- Supports `POST /v1/chat/completions`
-- Supports `POST /chat/completions`
-- Supports `GET /v1/models`
-- Supports `GET /healthz`
-- Converts multi-turn chat history
-- Converts function tools and tool calls
-- Converts tool outputs back into Responses API format
-- Supports streaming output in `chat.completion.chunk` format
-
-## Architecture
-
-```mermaid
-flowchart LR
-    A[Client App<br/>Kilo / Continue / OpenCode / OpenClaw] -->|POST /v1/chat/completions| B[Mirbuds Codex Responses Proxy]
-    B -->|POST /responses| C[Mirbuds Codex Upstream]
-```
+- Accepts `POST /v1/chat/completions`
+- Accepts `POST /chat/completions`
+- Exposes `GET /v1/models`
+- Exposes `GET /healthz`
+- Converts chat history into Responses API input
+- Maps tools and tool calls between formats
+- Supports normal responses and streaming responses
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 20+
+- A valid `CODEX_API_KEY`
 
-## Project Structure
+## Files
 
-```text
-mirbuds-codex-responses-proxy/
-├── .env.example
-├── .gitignore
-├── Dockerfile
-├── LICENSE
-├── README.md
-├── docker-compose.yml
-├── package.json
-├── server.mjs
-└── systemd/
-    └── chat-responses-proxy.service.example
-```
+- `server.mjs`: proxy server
+- `start-proxy.ps1`: runs the proxy in the current PowerShell session
+- `start-proxy-background.ps1`: starts the proxy in the background and writes logs
+- `.env.example`: environment template
 
 ## Quick Start
 
-```bash
-cd /home/nidra/chat-responses-proxy
-cp .env.example .env
-node server.mjs
+1. Copy `.env.example` to `.env`
+2. Fill in `CODEX_API_KEY`
+3. Start the proxy
+
+PowerShell:
+
+```powershell
+cd C:\path\to\mirbuds-codex-responses-proxy
+Copy-Item .env.example .env
+powershell -ExecutionPolicy Bypass -File .\start-proxy.ps1
 ```
 
-Or run it directly:
+If you prefer to run it directly with Node:
 
-```bash
-cd /home/nidra/chat-responses-proxy
-CODEX_API_KEY=sk-... node server.mjs
+```powershell
+cd C:\path\to\mirbuds-codex-responses-proxy
+$env:CODEX_API_KEY="sk-..."
+node .\server.mjs
 ```
 
 ## Environment Variables
@@ -80,10 +59,10 @@ CODEX_API_KEY=sk-... node server.mjs
 - `CODEX_API_KEY`: bearer token for the upstream provider
 - `UPSTREAM_BASE_URL`: defaults to `https://gpt4.mirbuds.com/codex`
 - `DEFAULT_MODEL`: defaults to `gpt-5.4`
-- `SUPPORTED_MODELS`: comma-separated model list exposed by `/v1/models`
+- `SUPPORTED_MODELS`: comma-separated models exposed by `/v1/models`
 - `HOST`: defaults to `127.0.0.1`
 - `PORT`: defaults to `8787`
-- `DEBUG_PROXY`: set to `1` to log upstream payloads
+- `DEBUG_PROXY`: set to `1` for debug logging
 
 ## Endpoints
 
@@ -92,58 +71,37 @@ CODEX_API_KEY=sk-... node server.mjs
 - `POST /v1/chat/completions`
 - `POST /chat/completions`
 
-## Example Request
+## Smoke Test
 
-```bash
-curl -X POST http://127.0.0.1:8787/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $CODEX_API_KEY" \
-  -d '{
-    "model": "gpt-5.4",
-    "messages": [
-      { "role": "user", "content": "Reply with exactly OK" }
-    ]
-  }'
+Health check:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8787/healthz
 ```
 
-## Example Response
+Basic completion:
 
-```json
-{
-  "id": "resp_...",
-  "object": "chat.completion",
-  "created": 1775743894,
-  "model": "gpt-5.4",
-  "choices": [
-    {
-      "index": 0,
-      "message": {
-        "role": "assistant",
-        "content": "OK"
-      },
-      "finish_reason": "stop"
-    }
-  ]
-}
+```powershell
+$body = @{
+  model = "gpt-5.4"
+  messages = @(
+    @{ role = "user"; content = "Reply with exactly OK" }
+  )
+} | ConvertTo-Json -Depth 10
+
+Invoke-RestMethod `
+  -Method Post `
+  -Uri http://127.0.0.1:8787/v1/chat/completions `
+  -ContentType "application/json" `
+  -Headers @{ Authorization = "Bearer $env:CODEX_API_KEY" } `
+  -Body $body
 ```
 
-## Kilo Example
+## OpenClaw Setup
 
-Set the provider base URL to:
+This proxy is intended to be added as a custom provider in OpenClaw.
 
-```text
-http://127.0.0.1:8787/v1
-```
-
-Use the following model:
-
-```text
-gpt-5.4
-```
-
-## OpenClaw Example
-
-For OpenClaw custom providers, point the client to this proxy rather than directly to the upstream Responses API.
+Example provider config:
 
 ```json
 {
@@ -156,7 +114,10 @@ For OpenClaw custom providers, point the client to this proxy rather than direct
         "models": [
           {
             "id": "gpt-5.4",
-            "name": "GPT-5.4 (Mirbuds)"
+            "name": "GPT-5.4 (Mirbuds)",
+            "input": ["text"],
+            "contextWindow": 200000,
+            "maxTokens": 8192
           }
         ]
       }
@@ -164,6 +125,64 @@ For OpenClaw custom providers, point the client to this proxy rather than direct
   }
 }
 ```
+
+### Recommended OpenClaw Pattern
+
+If you want GitHub Copilot to stay as the default model and Mirbuds only as a manual fallback:
+
+- Keep your primary model on a Copilot model
+- Add Mirbuds as a custom provider
+- Select `mirbuds/gpt-5.4` only when you want to use the proxy
+
+Example default section:
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "github-copilot/gemini-2.5-pro"
+      },
+      "models": {
+        "mirbuds/gpt-5.4": {},
+        "github-copilot/gemini-2.5-pro": {}
+      }
+    }
+  }
+}
+```
+
+### How To Use In OpenClaw
+
+1. Start the proxy first
+2. Open OpenClaw
+3. Leave your default model on Copilot for normal use
+4. When you want Mirbuds, switch the active model to `mirbuds/gpt-5.4`
+
+Important:
+
+- Use `mirbuds/gpt-5.4`, not plain `gpt-5.4`
+- If OpenClaw was already running, restart the app or gateway after config changes
+- If responses feel slow, check whether Telegram integration or another plugin is slowing startup before blaming the proxy
+
+## Background Mode
+
+To start the proxy in the background:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\start-proxy-background.ps1
+```
+
+Logs are written to:
+
+- `proxy.stdout.log`
+- `proxy.stderr.log`
+
+## Known Notes
+
+- The proxy can be healthy while OpenClaw still feels slow if another channel or plugin is blocking startup
+- In one verified setup, OpenClaw slowness came from Telegram startup timeouts rather than the local Mirbuds proxy
+- The proxy is only involved when the selected model actually points to `mirbuds/...`
 
 ## Docker
 
@@ -190,25 +209,6 @@ Start with Docker Compose:
 docker compose up -d
 ```
 
-Example `docker-compose.yml`:
-
-```yaml
-services:
-  mirbuds-codex-responses-proxy:
-    build: .
-    container_name: mirbuds-codex-responses-proxy
-    restart: unless-stopped
-    ports:
-      - "8787:8787"
-    environment:
-      CODEX_API_KEY: ${CODEX_API_KEY}
-      UPSTREAM_BASE_URL: ${UPSTREAM_BASE_URL:-https://gpt4.mirbuds.com/codex}
-      DEFAULT_MODEL: ${DEFAULT_MODEL:-gpt-5.4}
-      SUPPORTED_MODELS: ${SUPPORTED_MODELS:-gpt-5.4}
-      HOST: 0.0.0.0
-      PORT: 8787
-```
-
 ## systemd
 
 An example service file is provided at:
@@ -219,20 +219,6 @@ systemd/chat-responses-proxy.service.example
 
 ## Limitations
 
-- Downstream streaming is synthesized from the final upstream response rather than passed through token-by-token
-- The primary focus is text and function calling
-- Audio and advanced multimodal edge cases are not the current target
-
-## Publishing Notes
-
-This repository is structured to be easy to publish, deploy, and adapt for self-hosted environments.
-
-## Future Integrations
-
-Planned follow-up integrations include:
-
-- OpenClaw
-- Continue
-- OpenCode
-
-These are intentionally left for a later step.
+- Streaming is adapted from upstream Responses output into chat-completions style chunks
+- Main focus is text plus tool-calling flows
+- Advanced multimodal edge cases are not the current target

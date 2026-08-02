@@ -1,10 +1,13 @@
 import http from "node:http";
 import { URL } from "node:url";
+import { appendFileSync } from "node:fs";
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
 const UPSTREAM_BASE = (process.env.UPSTREAM_BASE_URL || "https://gpt4.mirbuds.com/codex").replace(/\/+$/, "");
 const DEFAULT_MODEL = process.env.DEFAULT_MODEL || "gpt-5.4";
+const DEFAULT_REASONING_EFFORT = process.env.DEFAULT_REASONING_EFFORT || "medium";
+const LOG_FILE = process.env.PROXY_LOG_FILE || "proxy.log";
 const SUPPORTED_MODELS = (process.env.SUPPORTED_MODELS || DEFAULT_MODEL)
   .split(",")
   .map((v) => v.trim())
@@ -18,6 +21,12 @@ function json(res, status, body) {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   });
   res.end(JSON.stringify(body));
+}
+
+function logEvent(event, details = {}) {
+  const entry = { time: new Date().toISOString(), event, ...details };
+  try { appendFileSync(LOG_FILE, `${JSON.stringify(entry)}\n`, "utf8"); } catch { /* logging must not break the proxy */ }
+  if (process.env.DEBUG_PROXY === "1") console.error("PROXY", JSON.stringify(entry));
 }
 
 function sseWrite(res, data) {
@@ -261,8 +270,12 @@ function mapToolChoice(toolChoice) {
 
 function buildResponsesRequest(chatReq) {
   const { instructions, input } = chatMessagesToResponsesInput(chatReq.messages || []);
+  const requestedModel = chatReq.model || DEFAULT_MODEL;
+  const upstreamModel = requestedModel.startsWith("mirbuds/")
+    ? requestedModel.slice("mirbuds/".length)
+    : requestedModel;
   const body = {
-    model: chatReq.model || DEFAULT_MODEL,
+    model: upstreamModel,
     input,
     instructions,
     tools: mapTools(chatReq.tools),
@@ -272,12 +285,12 @@ function buildResponsesRequest(chatReq) {
     top_p: chatReq.top_p,
     parallel_tool_calls: chatReq.parallel_tool_calls,
     store: false,
-    stream: false,
+    stream: Boolean(chatReq.stream),
   };
 
-  if (chatReq.reasoning_effort || chatReq.reasoningSummary || chatReq.reasoning) {
+  if (chatReq.reasoning_effort || chatReq.reasoningSummary || chatReq.reasoning || DEFAULT_REASONING_EFFORT !== "none") {
     body.reasoning = {
-      effort: chatReq.reasoning_effort || chatReq.reasoning?.effort || "medium",
+      effort: chatReq.reasoning_effort || chatReq.reasoning?.effort || DEFAULT_REASONING_EFFORT,
       summary: chatReq.reasoningSummary || chatReq.reasoning?.summary,
     };
   }
@@ -447,6 +460,60 @@ function sendChatCompletionStream(res, response, includeUsage = false) {
   res.end();
 }
 
+async function streamUpstreamResponses(res, upstreamResponse, model, includeUsage = false) {
+  const id = `chatcmpl_${Math.random().toString(36).slice(2, 10)}`;
+  const created = Math.floor(Date.now() / 1000);
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let usage;
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "authorization, content-type",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  });
+  sseWrite(res, { id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] });
+
+  const emitText = (text) => {
+    if (text && !res.writableEnded) sseWrite(res, { id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { content: text }, finish_reason: null }] });
+  };
+
+  try {
+    for await (const chunk of upstreamResponse.body) {
+      buffer += decoder.decode(chunk, { stream: true });
+      const blocks = buffer.split(/\n\n+/);
+      buffer = blocks.pop() || "";
+      for (const block of blocks) {
+        let eventName = "message";
+        const dataLines = [];
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        }
+        if (!dataLines.length) continue;
+        try {
+          const data = JSON.parse(dataLines.join("\n"));
+          if (eventName === "response.output_text.delta") emitText(data.delta || "");
+          if (eventName === "response.completed") usage = data.response?.usage;
+        } catch { /* ignore non-JSON SSE metadata */ }
+      }
+    }
+    if (!res.writableEnded) {
+      const finalChunk = { id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] };
+      if (includeUsage) finalChunk.usage = mapUsage(usage);
+      sseWrite(res, finalChunk);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    }
+  } catch (error) {
+    logEvent("upstream_stream_error", { model, error: error.message, cause: error.cause?.code || error.cause?.message });
+    if (!res.writableEnded) res.end();
+  }
+}
+
 async function readJsonBody(req) {
   const chunks = [];
   for await (const chunk of req) {
@@ -457,6 +524,7 @@ async function readJsonBody(req) {
 }
 
 async function proxyChatCompletions(req, res) {
+  const startedAt = Date.now();
   let chatReq;
   try {
     chatReq = await readJsonBody(req);
@@ -480,6 +548,13 @@ async function proxyChatCompletions(req, res) {
   }
 
   const upstreamBody = buildResponsesRequest(chatReq);
+  logEvent("request", {
+    method: req.method,
+    path: req.url,
+    model: upstreamBody.model,
+    reasoning: upstreamBody.reasoning?.effort || DEFAULT_REASONING_EFFORT,
+    stream: Boolean(chatReq.stream),
+  });
   if (process.env.DEBUG_PROXY === "1") {
     console.error("UPSTREAM_BODY", JSON.stringify(upstreamBody, null, 2));
   }
@@ -494,6 +569,7 @@ async function proxyChatCompletions(req, res) {
       body: JSON.stringify(upstreamBody),
     });
   } catch (error) {
+    logEvent("upstream_fetch_error", { model: upstreamBody.model, duration_ms: Date.now() - startedAt, error: error.message });
     return json(res, 502, {
       error: {
         message: `Upstream fetch failed: ${error.message}`,
@@ -502,7 +578,35 @@ async function proxyChatCompletions(req, res) {
     });
   }
 
-  const rawText = await upstreamResponse.text();
+  if (chatReq.stream && upstreamResponse.ok) {
+    logEvent("upstream_stream_started", { model: upstreamBody.model, status: upstreamResponse.status });
+    return streamUpstreamResponses(res, upstreamResponse, upstreamBody.model, Boolean(chatReq.stream_options?.include_usage));
+  }
+
+  let rawText;
+  try {
+    rawText = await upstreamResponse.text();
+  } catch (error) {
+    logEvent("upstream_read_error", {
+      model: upstreamBody.model,
+      status: upstreamResponse.status,
+      duration_ms: Date.now() - startedAt,
+      error: error.message,
+      cause: error.cause?.code || error.cause?.message,
+    });
+    return json(res, 502, {
+      error: {
+        message: `Upstream response was interrupted: ${error.message}`,
+        type: "proxy_error",
+      },
+    });
+  }
+  logEvent("upstream_response", {
+    model: upstreamBody.model,
+    status: upstreamResponse.status,
+    duration_ms: Date.now() - startedAt,
+    bytes: rawText.length,
+  });
   let parsed;
   try {
     parsed = parseUpstreamPayload(rawText);
@@ -531,7 +635,7 @@ function listModels() {
   return {
     object: "list",
     data: SUPPORTED_MODELS.map((id) => ({
-      id,
+      id: id.startsWith("mirbuds/") ? id : `mirbuds/${id}`,
       object: "model",
       created: 0,
       owned_by: "chat-responses-proxy",
@@ -557,6 +661,7 @@ const server = http.createServer(async (req, res) => {
       ok: true,
       upstream_base_url: UPSTREAM_BASE,
       default_model: DEFAULT_MODEL,
+      default_reasoning_effort: DEFAULT_REASONING_EFFORT,
       supported_models: SUPPORTED_MODELS,
     });
     return;

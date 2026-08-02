@@ -19,6 +19,7 @@ but the upstream only supports:
 - Converts chat history into Responses API input
 - Maps tools and tool calls between formats
 - Supports normal responses and streaming responses
+- Includes an interactive TUI for API key, model, and reasoning configuration
 
 ## Requirements
 
@@ -59,6 +60,7 @@ node .\server.mjs
 - `CODEX_API_KEY`: bearer token for the upstream provider
 - `UPSTREAM_BASE_URL`: defaults to `https://gpt4.mirbuds.com/codex`
 - `DEFAULT_MODEL`: defaults to `gpt-5.4`
+- `DEFAULT_REASONING_EFFORT`: defaults to `medium`; use `low`, `medium`, `high`, or `xhigh`
 - `SUPPORTED_MODELS`: comma-separated models exposed by `/v1/models`
 - `HOST`: defaults to `127.0.0.1`
 - `PORT`: defaults to `8787`
@@ -70,6 +72,88 @@ node .\server.mjs
 - `GET /v1/models`
 - `POST /v1/chat/completions`
 - `POST /chat/completions`
+
+## TUI
+
+Run the interactive configuration screen:
+
+```powershell
+npm run tui
+```
+
+The TUI can set the API key, check the candidate model IDs against the upstream
+`/models` endpoint, select a default model, select a default reasoning level,
+start the proxy in the background, test it, and stop it. Reasoning is selected
+by number: `1=low`, `2=medium`, `3=high`, `4=xhigh`. The key is passed to the child process through the
+`CODEX_API_KEY` environment variable and is not written to disk.
+
+The main menu is:
+
+```text
+1. Set API key
+2. Verify model names
+3. Select model
+4. Select reasoning
+5. Start proxy in background
+6. Test proxy
+7. Stop proxy
+8. Exit
+```
+
+Starting the proxy asks for the proxy type. The available type is currently
+`1. OpenAI style (Chat Completions)`. It keeps the TUI open while the proxy
+runs as a detached background process and stores its process ID in `proxy.pid`.
+Use menu item 7 before starting another instance.
+
+The initial candidate IDs are:
+
+- `gpt-5.5`
+- `gpt-5.6-luna`
+- `gpt-5.6-terra`
+- `gpt-5.6-sol`
+
+These are only candidates until the TUI verifies them against the upstream.
+If Cursor sends `model` or `reasoning_effort` in a request, those request values
+override the TUI defaults. This means you can keep Cursor pointed at the local
+proxy and change either setting from Cursor when its integration exposes those
+fields; otherwise use the TUI default.
+
+The current proxy type is `OpenAI style`. When the proxy is running, configure
+an app with:
+
+- Base URL: `http://127.0.0.1:8787/v1`
+- API: `openai-completions`
+- API key: the key configured in the TUI
+
+Model IDs to enter in apps use the `mirbuds/` prefix:
+
+- `mirbuds/gpt-5.5`
+- `mirbuds/gpt-5.6-luna`
+- `mirbuds/gpt-5.6-terra`
+- `mirbuds/gpt-5.6-sol`
+
+The proxy removes this prefix before forwarding the model ID upstream.
+
+Runtime logs are written to `proxy.log`. Background process stdout and stderr
+are also captured in `proxy.stdout.log` and `proxy.stderr.log`.
+
+For Hermes or Cursor, use the OpenAI-compatible settings shown by the TUI:
+
+```text
+Base URL: http://127.0.0.1:8787/v1
+API: openai-completions
+Model: mirbuds/gpt-5.6-luna
+```
+
+The proxy accepts both streaming and non-streaming Chat Completions requests.
+Streaming requests are forwarded to the upstream Responses API incrementally,
+which avoids buffering large responses before returning them to the client.
+
+If an app reports `connection error`, check that the process is running and
+inspect `proxy.log`. `upstream_response` with status `504` means the upstream
+timed out. `upstream_stream_error` or `upstream_read_error` means the upstream
+closed the connection while sending its response; the proxy remains alive and
+records the model, reasoning level, duration, and socket error.
 
 ## Smoke Test
 
